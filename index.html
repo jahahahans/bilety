@@ -68,10 +68,22 @@
     #editor-wrap {
       height: 400px; /* Фиксируем высоту редактора на телефоне */
       flex: none; /* Отключаем растягивание */
+      position: relative;
+    }
+    #editor-wrap .CodeMirror {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 100%;
     }
     #output {
       max-height: none; /* Вывод теперь не обрезается, а растягивается */
     }
+    .CodeMirror-scroll {
+    -webkit-overflow-scrolling: touch !important;
+  }
   }
 </style>
 </head>
