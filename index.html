@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Билеты — практика Python</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/theme/dracula.css">
+<style>
+  :root { --bg:#1e1e1e; --panel:#252526; --border:#3c3c3c; --text:#d4d4d4; --accent:#4a9eff; --ok:#4caf50; --err:#f44336; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  #app { display:grid; grid-template-columns: 280px 1fr; height:100vh; }
+  #sidebar { background:var(--panel); border-right:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
+  #sidebar h1 { font-size:16px; margin:12px; }
+  #search { margin:0 12px 8px; padding:8px; background:#1e1e1e; border:1px solid var(--border); color:var(--text); border-radius:6px; }
+  #bill-list { list-style:none; margin:0; padding:0 8px 8px; overflow-y:auto; flex:1; }
+  #bill-list li { padding:8px 10px; border-radius:6px; cursor:pointer; margin-bottom:2px; font-size:14px; }
+  #bill-list li:hover { background:#2d2d2d; }
+  #bill-list li.active { background:var(--accent); color:#fff; }
+  #main { display:flex; flex-direction:column; overflow:hidden; }
+  #bill-header { padding:12px 16px; border-bottom:1px solid var(--border); }
+  #bill-title { margin:0 0 6px; font-size:18px; }
+  #bill-question { margin:0; font-size:14px; color:#aaa; }
+  #editor-wrap { flex:1; min-height:200px; overflow:hidden; }
+  .CodeMirror { height:100%; font-size:14px; }
+  #controls { display:flex; gap:8px; padding:10px 16px; border-top:1px solid var(--border); flex-wrap:wrap; }
+  button { background:#333; color:var(--text); border:1px solid var(--border); padding:8px 14px; border-radius:6px; cursor:pointer; font-size:14px; }
+  button:hover { background:#3a3a3a; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.primary:disabled { opacity:.5; cursor:wait; }
+  #inputs, #files { padding:0 16px 10px; }
+  .field { margin-bottom:8px; }
+  .field label { display:block; font-size:13px; margin-bottom:4px; color:#aaa; }
+  .field input, .field textarea { width:100%; padding:8px; background:#1e1e1e; border:1px solid var(--border); color:var(--text); border-radius:6px; font-family:monospace; font-size:13px; }
+  .field textarea { min-height:80px; resize:vertical; }
+  #output { padding:0 16px 16px; overflow-y:auto; max-height:40vh; }
+  #output pre { background:#111; padding:10px; border-radius:6px; overflow-x:auto; font-size:13px; margin:0 0 8px; white-space:pre-wrap; }
+  #output .stderr { color:var(--err); }
+  #output .files-out { border:1px solid var(--border); border-radius:6px; padding:8px; margin-bottom:8px; }
+  #output .files-out h4 { margin:0 0 6px; font-size:13px; color:var(--accent); }
+  #status { font-size:12px; color:#888; padding:0 16px 8px; }
+  @media (max-width: 800px) {
+    #app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    #sidebar { max-height:180px; border-right:none; border-bottom:1px solid var(--border); }
+    #bill-list { display:flex; flex-wrap:wrap; gap:4px; padding:0 8px 8px; }
+    #bill-list li { margin:0; padding:6px 10px; font-size:13px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <h1>Билеты</h1>
+    <input id="search" placeholder="Поиск по номеру или тексту…">
+    <ul id="bill-list"></ul>
+  </aside>
+  <main id="main">
+    <div id="bill-header">
+      <h2 id="bill-title">Выбери билет</h2>
+      <p id="bill-question"></p>
+    </div>
+    <div id="editor-wrap"><div id="editor"></div></div>
+    <div id="controls">
+      <button id="run" class="primary">▶ Запустить</button>
+      <button id="undo">↶ Отменить</button>
+      <button id="redo">↷ Вернуть</button>
+      <button id="reset">⟲ Сбросить к оригиналу</button>
+    </div>
+    <div id="status"></div>
+    <div id="inputs"></div>
+    <div id="files"></div>
+    <div id="output"></div>
+  </main>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/python/python.js"></script>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.2/full/pyodide.js"></script>
+<script src="bills.js"></script>
+<script>
+let editor, currentBill = null, saveTimer = null;
+let pyodide = null, pyReady = false, loading = false;
+
+const listEl = document.getElementById('bill-list');
+const searchEl = document.getElementById('search');
+const titleEl = document.getElementById('bill-title');
+const qEl = document.getElementById('bill-question');
+const inputsEl = document.getElementById('inputs');
+const filesEl = document.getElementById('files');
+const outputEl = document.getElementById('output');
+const statusEl = document.getElementById('status');
+const runBtn = document.getElementById('run');
+
+function renderList(filter = '') {
+  listEl.innerHTML = '';
+  const f = filter.toLowerCase();
+  BILLS.forEach(b => {
+    if (f && !(String(b.id).includes(f) || b.question.toLowerCase().includes(f))) return;
+    const li = document.createElement('li');
+    li.textContent = `Билет ${b.id}`;
+    if (currentBill && currentBill.id === b.id) li.classList.add('active');
+    li.onclick = () => selectBill(b);
+    listEl.appendChild(li);
+  });
+}
+
+function selectBill(bill) {
+  if (currentBill) saveCode();
+  currentBill = bill;
+  titleEl.textContent = `Билет ${bill.id}`;
+  qEl.textContent = bill.question;
+  const saved = localStorage.getItem('bill_code_' + bill.id);
+  editor.setValue(saved !== null ? saved : bill.code);
+  editor.clearHistory();
+  renderInputs(bill);
+  renderFiles(bill);
+  outputEl.innerHTML = '';
+  statusEl.textContent = '';
+  renderList(searchEl.value);
+}
+
+function saveCode() {
+  if (!currentBill) return;
+  localStorage.setItem('bill_code_' + currentBill.id, editor.getValue());
+}
+
+function renderInputs(bill) {
+  inputsEl.innerHTML = '';
+  (bill.inputs || []).forEach((inp, i) => {
+    const d = document.createElement('div');
+    d.className = 'field';
+    d.innerHTML = `<label>${inp.label}</label><input type="text" id="inp_${i}" placeholder="${inp.placeholder || ''}">`;
+    inputsEl.appendChild(d);
+  });
+}
+
+function renderFiles(bill) {
+  filesEl.innerHTML = '';
+  (bill.files || []).forEach((f, i) => {
+    const d = document.createElement('div');
+    d.className = 'field';
+    d.innerHTML = `<label>📄 ${f.name} (содержимое)</label><textarea id="file_${i}">${f.content}</textarea>`;
+    filesEl.appendChild(d);
+  });
+}
+
+function collectInputs() {
+  return (currentBill.inputs || []).map((_, i) => document.getElementById('inp_' + i).value);
+}
+
+function collectFiles() {
+  const obj = {};
+  (currentBill.files || []).forEach((f, i) => {
+    obj[f.name] = document.getElementById('file_' + i).value;
+  });
+  return obj;
+}
+
+async function ensurePyodide() {
+  if (pyReady) return;
+  if (loading) { while (!pyReady) await new Promise(r => setTimeout(r, 100)); return; }
+  loading = true;
+  statusEl.textContent = 'Загружаю Python (первый раз ~10 МБ)…';
+  pyodide = await loadPyodide();
+  pyReady = true;
+  loading = false;
+  statusEl.textContent = 'Python готов.';
+}
+
+async function runCode() {
+  if (!currentBill) return;
+  runBtn.disabled = true;
+  try {
+    await ensurePyodide();
+    const code = editor.getValue();
+    const inputs = collectInputs();
+    const files = collectFiles();
+
+    for (const [name, content] of Object.entries(files)) {
+      pyodide.FS.writeFile(name, content);
+    }
+
+    pyodide.globals.set('__inputs', pyodide.toPy(inputs));
+    await pyodide.runPythonAsync(`
+import sys, io
+sys.stdout = io.StringIO()
+sys.stderr = io.StringIO()
+__input_iter = iter(__inputs)
+def input(prompt=''):
+    try:
+        return next(__input_iter)
+    except StopIteration:
+        return ''
+`);
+
+    let error = null;
+    try {
+      await pyodide.runPythonAsync(code);
+    } catch (e) {
+      error = e.message;
+    }
+
+    const stdout = pyodide.runPython('sys.stdout.getvalue()');
+    const stderr = pyodide.runPython('sys.stderr.getvalue()');
+
+    const outFiles = {};
+    (currentBill.outputFiles || []).forEach(name => {
+      try { outFiles[name] = pyodide.FS.readFile(name, { encoding: 'utf8' }); } catch (e) {}
+    });
+
+    displayOutput(stdout, stderr, error, outFiles);
+  } catch (e) {
+    displayOutput('', '', e.message, {});
+  } finally {
+    runBtn.disabled = false;
+  }
+}
+
+function displayOutput(stdout, stderr, error, outFiles) {
+  outputEl.innerHTML = '';
+  if (stdout) {
+    const p = document.createElement('pre');
+    p.textContent = stdout;
+    outputEl.appendChild(p);
+  }
+  if (stderr) {
+    const p = document.createElement('pre');
+    p.className = 'stderr';
+    p.textContent = stderr;
+    outputEl.appendChild(p);
+  }
+  if (error) {
+    const p = document.createElement('pre');
+    p.className = 'stderr';
+    p.textContent = 'Ошибка:\n' + error;
+    outputEl.appendChild(p);
+  }
+  for (const [name, content] of Object.entries(outFiles)) {
+    const d = document.createElement('div');
+    d.className = 'files-out';
+    d.innerHTML = `<h4>📄 ${name} (после запуска)</h4><pre>${escapeHtml(content)}</pre>`;
+    outputEl.appendChild(d);
+  }
+  if (!stdout && !stderr && !error && !Object.keys(outFiles).length) {
+    outputEl.innerHTML = '<pre>(нет вывода)</pre>';
+  }
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  editor = CodeMirror(document.getElementById('editor'), {
+    mode: 'python',
+    theme: 'dracula',
+    lineNumbers: true,
+    indentUnit: 4,
+    tabSize: 4,
+    indentWithTabs: false,
+    lineWrapping: true
+  });
+
+  editor.on('change', () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveCode, 300);
+  });
+
+  renderList();
+  if (BILLS.length) selectBill(BILLS[0]);
+
+  searchEl.addEventListener('input', () => renderList(searchEl.value));
+  runBtn.addEventListener('click', runCode);
+  document.getElementById('undo').addEventListener('click', () => editor.undo());
+  document.getElementById('redo').addEventListener('click', () => editor.redo());
+  document.getElementById('reset').addEventListener('click', () => {
+    if (!currentBill) return;
+    if (!confirm('Сбросить код к оригиналу? Твои правки будут потеряны.')) return;
+    localStorage.removeItem('bill_code_' + currentBill.id);
+    editor.setValue(currentBill.code);
+    editor.clearHistory();
+  });
+});
+</script>
+</body>
+</html>
